@@ -9,7 +9,8 @@ name: Release
 #   macOS   -> arm64 + x86_64, third-party libs (OpenSSL/zlib) linked
 #              statically via vcpkg; only system libs remain dynamic.
 #   Windows -> arm64 + x64 static (MSVC static CRT + static deps) -> single self
-#              contained .exe.
+#              contained .exe, plus an x64 "-shared" zip with the OpenSSL DLLs
+#              for PKCS#11 token signing.
 
 on:
   push:
@@ -23,6 +24,10 @@ on:
       tag:
         description: 'Version string to embed in asset names (e.g. 2.15).'
         required: true
+      publish:
+        description: 'Attach the assets to the draft release.'
+        type: boolean
+        default: true
 
 env:
   BUILD_TYPE: Release
@@ -288,9 +293,12 @@ jobs:
   # --------------------------------------------------------------------------
   # Windows: x64 + arm64, MSVC static triplet -> static CRT + static deps -> a single
   # self-contained .exe (no vcredist / no third-party DLLs).
+  # The amd64 "-shared" flavor ships OpenSSL as DLLs next to the .exe: PKCS#11
+  # token signing loads libp11's pkcs11prov.dll, which needs libcrypto-3-x64.dll
+  # and cannot use an OpenSSL linked into the .exe.
   # --------------------------------------------------------------------------
   windows:
-    name: windows-${{matrix.arch}}
+    name: windows-${{matrix.arch}}${{matrix.flavor}}
     strategy:
       fail-fast: true
       matrix:
@@ -300,11 +308,22 @@ jobs:
             triplet: arm64-windows-static
             vs_arch: arm64
             win_arch: arm64
+            flavor: ''
+            static_libs: 'TRUE'
           - arch: amd64
             os: windows-latest
             triplet: x64-windows-static
             vs_arch: amd64
             win_arch: x64
+            flavor: ''
+            static_libs: 'TRUE'
+          - arch: amd64
+            os: windows-latest
+            triplet: x64-windows
+            vs_arch: amd64
+            win_arch: x64
+            flavor: '-shared'
+            static_libs: 'FALSE'
     runs-on: ${{matrix.os}}
     env:
       VCPKG_ROOT: C:/vcpkg
@@ -336,8 +355,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:/Users/runneradmin/AppData/Local/vcpkg/archives
-          key: release-${{matrix.triplet}}-windows-static-${{ hashFiles('vcpkg.json') }}
-          restore-keys: release-${{matrix.triplet}}-windows-static-
+          key: release-${{matrix.triplet}}-windows-${{ hashFiles('vcpkg.json') }}
+          restore-keys: release-${{matrix.triplet}}-windows-
 
       # Checkout the specific tag/reference the run is targeting (for back
       # porting).
@@ -381,8 +400,8 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_ARCHITECTURE="${{matrix.win_arch}}" `
             -DVCPKG_TARGET_TRIPLET="${{ matrix.triplet }}" `
-            -DZLIB_USE_STATIC_LIBS=TRUE `
-            -DOPENSSL_USE_STATIC_LIBS=TRUE
+            -DZLIB_USE_STATIC_LIBS=${{ matrix.static_libs }} `
+            -DOPENSSL_USE_STATIC_LIBS=${{ matrix.static_libs }}
 
       - name: Build
         run: cmake --build build --config ${{ env.BUILD_TYPE }}
@@ -406,17 +425,31 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          asset="osslsigncode-${VERSION}-windows-${{matrix.arch}}"
+          asset="osslsigncode-${VERSION}-windows-${{matrix.arch}}${{matrix.flavor}}"
           mkdir -p "stage/${asset}"
           cp build/osslsigncode.exe "stage/${asset}/"
+          if [ "${{matrix.static_libs}}" = "FALSE" ]; then
+            cp build/*.dll "stage/${asset}/"
+          fi
+          deps="$(dumpbin -nologo -dependents "stage/${asset}/osslsigncode.exe")"
+          echo "$deps"
+          if [ "${{matrix.static_libs}}" = "FALSE" ]; then
+            for dll in libcrypto-3-x64.dll zlib1.dll; do
+              grep -qi "$dll" <<<"$deps" || { echo "::error::$dll not imported"; exit 1; }
+              [ -f "stage/${asset}/$dll" ] || { echo "::error::$dll not packaged"; exit 1; }
+            done
+          elif grep -qi 'libcrypto' <<<"$deps"; then
+            echo "::error::static build imports libcrypto"; exit 1
+          fi
+          ls -l "stage/${asset}"
           cp COPYING "stage/${asset}/" 2>/dev/null || true
           (cd stage && 7z a -tzip "../${asset}.zip" "${asset}")
           sha256sum "${asset}.zip"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-windows-${{matrix.arch}}
-          path: osslsigncode-*-windows-*.zip
+          name: dist-windows-${{matrix.arch}}${{matrix.flavor}}
+          path: osslsigncode-*-windows-${{matrix.arch}}${{matrix.flavor}}.zip
           if-no-files-found: error
 
   # --------------------------------------------------------------------------
@@ -424,6 +457,7 @@ jobs:
   # --------------------------------------------------------------------------
   release:
     needs: [linux, macos, windows]
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write   # required to create/modify the release
