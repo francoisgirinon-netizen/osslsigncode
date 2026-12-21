@@ -290,9 +290,10 @@ build.
 `-skip-verify`  
 : For `attach-signature` on PE files, skip the Authenticode verification pass
   over the output file, as its digest was already verified while writing it.
-  The PE checksum is still computed from the output file.  Ignored,
-  with a warning, unless the attached signature has a single signer, no page
-  hashes and no nested signatures, and is not attached with `-nest`.
+  The PE checksum is also accumulated while writing the output file.
+  This option is ignored, with a warning, unless the attached signature has
+  a single signer, no page hashes and no nested signatures, and is not
+  attached with `-nest`.
 
 ## Timestamping and network options
 
