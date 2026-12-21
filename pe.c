@@ -546,7 +546,7 @@ static int pe_update_data_size(FILE_FORMAT_CTX *ctx, BIO *outdata, PKCS7 *p7)
     if (BIO_seek(outdata, ctx->pe_ctx->header_size + 88) < 0)
         return 1; /* FAILED */
     PUT_UINT32_LE(checksum, buf);
-    if (BIO_write(outdata, buf, 4) != 4)
+    if (BIO_write(outdata, buf, 4) != 4 || BIO_flush(outdata) <= 0)
         return 1; /* FAILED */
     return 0; /* OK */
 }

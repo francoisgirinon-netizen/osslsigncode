@@ -5597,11 +5597,6 @@ static int main_execute(int argc, char **argv)
             DO_EXIT_0("Unable to update the output file\n");
         }
     }
-    /* a write error would otherwise only be detected by check_attached_data() */
-    if (options.skip_verify && digest_verified == 2 && BIO_flush(outdata) <= 0) {
-        ret = 1; /* FAILED */
-        DO_EXIT_0("Unable to write the output file\n");
-    }
 
 skip_signing:
     if (ctx->format->bio_free) {
